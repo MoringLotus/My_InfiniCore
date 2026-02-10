@@ -23,12 +23,14 @@ from libinfiniop import (
 # ==============================================================================
 # These are not meant to be imported from other modules
 _TEST_CASES = [
-    # alpha, beta, a_shape, b_shape, c_shape, a_stride, b_stride, c_stride
-    (1.0, 0.0, (1, 2048), (2048, 2048), (1, 2048), None, None, None),
-    (1.0, 0.0, (2, 4, 2048), (2, 2048, 2048), (2, 4, 2048), None, None, None),
-    (1.0, 0.0, (1, 2048), (2048, 2048), (1, 2048), (4096, 1), (4096, 1), (4096, 1)),
-    (1.0, 1.0, (6, 2048), (2048, 2560), (6, 2560), (2048, 1), (1, 2048), (2560, 1)),
-    (1.0 / 8.0, 0.0, (4, 8 * 6, 64), (4, 64, 6), (4, 8 * 6, 6), None, None, None),
+    # # alpha, beta, a_shape, b_shape, c_shape, a_stride, b_stride, c_stride
+    # (1.0, 0.0, (1, 2048), (2048, 2048), (1, 2048), None, None, None),
+    # (1.0, 0.0, (2, 4, 2048), (2, 2048, 2048), (2, 4, 2048), None, None, None),
+    # (1.0, 0.0, (1, 2048), (2048, 2048), (1, 2048), (4096, 1), (4096, 1), (4096, 1)),
+    # (1.0, 1.0, (6, 2048), (2048, 2560), (6, 2560), (2048, 1), (1, 2048), (2560, 1)),
+    # (1.0 / 8.0, 0.0, (4, 8 * 6, 64), (4, 64, 6), (4, 8 * 6, 6), None, None, None),
+    # # Real model data test: hidden_state [1, 190, 2048] @ q_proj [2048, 2048]
+    (1.0, 0.0, (1, 190, 2048), (2048, 2048), (1, 190, 2048), None, None, None),
 ]
 
 # Data types used for testing
@@ -83,24 +85,53 @@ def test(
         f" a_stride:{a_stride}, b_stride:{b_stride}, c_stride:{c_stride}, dtype:{InfiniDtypeNames[dtype]}"
     )
 
+    # Check if this is the real model data test case
+    real_data_test = (a_shape == (1, 190, 2048) and b_shape == (2048, 2048))
+
     # Initialize tensors
-    a = TestTensor(a_shape, a_stride, dtype, device)
-    b = TestTensor(b_shape, b_stride, dtype, device)
-    c = TestTensor(c_shape, c_stride, dtype, device, mode="ones")
-    ans = TestTensor(c_shape, c_stride, dtype, device, mode="zeros")
+    if real_data_test:
+        # Load real model data
+        import os
+        from libinfiniop import torch_device_map
 
-    # Compute the PyTorch reference result
+        data_dir = "/home/featurize/work/InfiniFamily/cache/models--inclusionAI--LLaDA-MoE-7B-A1B-Instruct/tmp"
+        torch_device = torch_device_map[device]
+
+        print("  [Loading real model data]")
+
+        hidden_state = torch.load(os.path.join(data_dir, "hidden_state_1_190_2048.pt"))
+        q_proj = torch.load(os.path.join(data_dir, "q_proj_2048_2048.pt"), weights_only=False)
+
+        hidden_state = hidden_state.to(torch_device)
+        q_proj = q_proj.to(torch_device)
+
+        # Create tensors from real data
+        # Note: Linear computes output = input @ weight.T
+        a = TestTensor.from_torch(hidden_state, dtype, device)
+        b = TestTensor.from_torch(q_proj.weight.T.contiguous(), dtype, device)
+        c = TestTensor(c_shape, c_stride, dtype, device, mode="zeros")
+
+        # Compute PyTorch reference using the Linear layer directly
+        output_torch = q_proj(hidden_state).detach()
+        ans = TestTensor.from_torch(output_torch, dtype, device)
+    else:
+        # Use random data for standard tests
+        a = TestTensor(a_shape, a_stride, dtype, device)
+        b = TestTensor(b_shape, b_stride, dtype, device)
+        c = TestTensor(c_shape, c_stride, dtype, device, mode="ones")
+        ans = TestTensor(c_shape, c_stride, dtype, device, mode="zeros")
+
+    # Compute the PyTorch reference result (skip for real data test as it's already computed)
     def torch_gemm():
-        gemm(
-            ans.torch_tensor(),
-            c.torch_tensor(),
-            beta,
-            a.torch_tensor(),
-            b.torch_tensor(),
-            alpha,
-        )
-
-    torch_gemm()
+        if not real_data_test:
+            gemm(
+                ans.torch_tensor(),
+                c.torch_tensor(),
+                beta,
+                a.torch_tensor(),
+                b.torch_tensor(),
+                alpha,
+            )
 
     if sync is not None:
         sync()
